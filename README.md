@@ -4,12 +4,6 @@
 
 <div align="center">
 
-# 🚗💥 IntelliCrash
-
-**Autonomous Vehicular Pre-Crash Monitoring, Real-Time Collision Detection, and Emergency Response System**
-
-*A cyber-physical IoT ecosystem combining dual-phase edge AI (Binary LightGBM + Bi-LSTM ONNX), deterministic physics kinematics (Crash Severity Index), closed-loop emergency verification, forensic video evidence, and a spatial telematics dashboard.*
-
 ---
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
