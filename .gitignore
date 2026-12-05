@@ -1,13 +1,13 @@
 # ==============================================================================
 # Project IntelliCrash — Production .gitignore
+# (rename this file to ".gitignore" when you add it to the repository)
 # ==============================================================================
 
-# Environment & Secrets 
+# Environment & Secrets (the *.example templates stay tracked)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+!.env.local.example
 *.pem
 *.key
 
@@ -17,18 +17,18 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
+/build/
+/develop-eggs/
+/dist/
+/downloads/
+/eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
 *.egg-info/
 .installed.cfg
 *.egg
@@ -40,6 +40,8 @@ env/
 ENV/
 env.bak/
 venv.bak/
+intelli-crash-venv/
+*-venv/
 
 # Jupyter & Testing Caches
 .ipynb_checkpoints/
@@ -55,37 +57,59 @@ out/
 dashboard/node_modules/
 dashboard/.next/
 dashboard/out/
+next-env.d.ts
+*.tsbuildinfo
+.vercel/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Edge Runtime & Video Evidence (Keep repo lightweight)
-edge/evidence/*.mp4
-Raspberry/evidence/*.mp4
+# Dashboard runtime data (generated at run time; the SQLite DB itself is covered by *.db below)
+dashboard/data/evidence/
+dashboard/data/hospitals_cache.json
+
+# Edge Runtime output & video evidence (keep repo lightweight).
+# Folders stay in the repo through a .gitkeep file; their content does not.
+edge/evidence/*
+Raspberry/evidence/*
 edge/blackbox_queue/*
 Raspberry/blackbox_queue/*
-*.mp4
-*.avi
-*.h264
+!.gitkeep
 live_readings.csv
 edge/live_readings.csv
 Raspberry/live_readings.csv
 
-# Large dataset and numpy files exceeding GitHub 100MB limit
+# Video files (crash evidence clips, uploads and converted copies)
+*.mp4
+*.avi
+*.h264
+*.webm
+*.mov
+*.part
+# To track a demo video in the documentation folder, uncomment the next line:
+# !docs/**/*.mp4
+
+# Large dataset and numpy files exceeding the GitHub 100MB limit
 *.npy
 *.npz
 foundational_pipeline/dataset/df.csv
 foundational_pipeline/data/
 
-# Local SQLite Database Files (Keep schema, ignore live DB writes) 
+# Local SQLite Database Files (keep schema, ignore live DB writes)
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 !dashboard/data/schema.sql
 
-# IDEs, Editors & OS Metadata 
+# Logs
+*.log
+logs/
+
+# IDEs, Editors & OS Metadata
 .vscode/
 .idea/
 *.swp
