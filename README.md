@@ -570,8 +570,4 @@ python run_topsis.py
 
 ---
 
-## 📜 License & Academic Credits
-
-Distributed under the **MIT License**. See `LICENSE` for details.
-
 Developed as a Capstone Project at the **Department of Computer Science and Engineering, Thapar Institute of Engineering and Technology (TIET), Patiala, 2026.**
