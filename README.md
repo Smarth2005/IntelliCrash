@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/intellicrash_header.png" width="100%" alt="Capstone Project">
+</p>
+
 <div align="center">
 
 # 🚗💥 IntelliCrash
