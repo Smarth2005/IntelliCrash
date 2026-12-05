@@ -217,7 +217,7 @@ db.exec(`
     edge_id         INTEGER NOT NULL,
     vehicle_id      TEXT, ts TEXT, latitude REAL, longitude REAL,
     peak_accel REAL, ml_prob REAL, csi_score REAL, fused_score REAL, severity TEXT,
-    video_clip_path TEXT, location_source TEXT,
+    video_clip_path TEXT,
     is_synced       INTEGER NOT NULL DEFAULT 1,
     UNIQUE (session_id, edge_id)
   );
@@ -259,13 +259,13 @@ export function ingestBatch(body) {
       ack.telemetry.push(num(t.edge_id));
     }
     const insCrash = db.prepare(
-      `INSERT OR IGNORE INTO crash_events (session_id, edge_id, vehicle_id, ts, latitude, longitude, peak_accel, ml_prob, csi_score, fused_score, severity, video_clip_path, location_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO crash_events (session_id, edge_id, vehicle_id, ts, latitude, longitude, peak_accel, ml_prob, csi_score, fused_score, severity, video_clip_path)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const c of list(body?.crashes, 100)) {
       if (!c?.session_id || !hasSession.get(txt(c.session_id, 64)) || num(c.edge_id) === null) continue;
       insCrash.run(txt(c.session_id, 64), num(c.edge_id), txt(c.vehicle_id, 64), txt(c.ts, 32), num(c.latitude), num(c.longitude),
-        num(c.peak_accel), num(c.ml_prob), num(c.csi_score), num(c.fused_score), txt(c.severity, 16), txt(c.video_clip_path, 300), txt(c.location_source, 12));
+        num(c.peak_accel), num(c.ml_prob), num(c.csi_score), num(c.fused_score), txt(c.severity, 16), txt(c.video_clip_path, 300));
       ack.crashes.push(num(c.edge_id));
     }
     const findCrash = db.prepare("SELECT id FROM crash_events WHERE session_id = ? AND edge_id = ?");
@@ -287,6 +287,38 @@ export function ingestBatch(body) {
 const incidentLabel = (c) => `CRASH-${String(c.ts ?? "").slice(0, 10).replaceAll("-", "")}-${String(c.id).padStart(3, "0")}`;
 const cleanTs = (t) => String(t ?? "").replace("T", " ");
 
+// ── Evidence clips (uploaded by the Pi to POST /api/evidence, stored in data/evidence/) ──────────
+export const EVIDENCE_DIR = path.join(process.cwd(), "data", "evidence");
+const EVIDENCE_EXTS = [".mp4", ".webm", ".mov", ".avi"]; // search order; .avi cannot be played by browsers
+export const EVIDENCE_NAME_RE = /^[A-Za-z0-9._-]{1,120}$/;
+
+// "clip_1.avi" / "clip_1.mp4" / "clip_1" -> "clip_1" (null if the name is unsafe)
+export function evidenceStem(name) {
+  const base = String(name ?? "").replaceAll("\\", "/").split("/").pop();
+  const stem = base.replace(/\.(mp4|webm|mov|avi)$/i, "");
+  return EVIDENCE_NAME_RE.test(stem) ? stem : null;
+}
+
+export function findEvidenceFile(name) {
+  const stem = evidenceStem(name);
+  if (!stem) return null;
+  for (const ext of EVIDENCE_EXTS) {
+    const p = path.join(EVIDENCE_DIR, stem + ext);
+    try {
+      const st = fs.statSync(p);
+      if (st.isFile() && st.size > 0) return { path: p, ext, size: st.size, stem };
+    } catch {}
+  }
+  return null;
+}
+
+function evidenceFields(clipPath) {
+  if (!clipPath) return { evidence_available: false, evidence_playable: false, evidence_url: null };
+  const f = findEvidenceFile(clipPath);
+  if (!f) return { evidence_available: false, evidence_playable: false, evidence_url: null };
+  return { evidence_available: true, evidence_playable: f.ext !== ".avi", evidence_url: `/api/evidence/${encodeURIComponent(f.stem + f.ext)}` };
+}
+
 export function listIncidentsAndAlerts() {
   const crashes = db.prepare("SELECT * FROM crash_events ORDER BY ts DESC, id DESC LIMIT 200").all();
   const incidents = crashes.map((c) => {
@@ -304,9 +336,9 @@ export function listIncidentsAndAlerts() {
       csi_score: c.csi_score ?? 0,
       crash_probability: c.fused_score ?? 0,
       gps_coords: has ? [c.latitude, c.longitude] : null,
-      location_source: c.location_source || (has ? "GPS" : "NONE"),
-      location_name: has ? `${c.location_source === "DEMO" ? "Demo position" : "GPS"} ${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}` : "GPS fix not available",
+      location_name: has ? `GPS ${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}` : "GPS fix not available",
       evidence_video: c.video_clip_path ? String(c.video_clip_path).replaceAll("\\", "/").split("/").pop() : "no_clip_recorded",
+      ...evidenceFields(c.video_clip_path),
       status: "LOGGED",
       delta_v_kmh: null,
       duration_ms: null,
@@ -359,7 +391,6 @@ db.exec(`
 `);
 
 // Databases created before GPS was added to telemetry_log get the two columns added in place (no data lost).
-if (!db.prepare("PRAGMA table_info(crash_events)").all().some((c) => c.name === "location_source")) db.exec("ALTER TABLE crash_events ADD COLUMN location_source TEXT");
 for (const col of ["latitude", "longitude"]) {
   if (!db.prepare("PRAGMA table_info(telemetry_log)").all().some((c) => c.name === col)) db.exec(`ALTER TABLE telemetry_log ADD COLUMN ${col} REAL`);
 }

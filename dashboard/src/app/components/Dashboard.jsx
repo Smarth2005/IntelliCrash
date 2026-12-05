@@ -160,17 +160,14 @@ function KinematicGauge({ value, max, label, unit, color }) {
 // C. GPS Satellite Array Visual
 function GpsSatelliteGraphic({ vehicle, status }) {
   return (
-    <div className="p-5 rounded-3xl spatial-card-cyan organic-shape-1 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+    <div className="px-5 py-4 rounded-3xl spatial-card-cyan organic-shape-1 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
       <div className="flex items-center gap-3.5">
         <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-600 text-white flex items-center justify-center font-bold shadow-md shrink-0">
           <Satellite className={`w-6 h-6 ${vehicle ? "animate-pulse" : "opacity-60"}`} />
         </div>
         <div>
-          <h4 className="text-base font-black text-slate-900">Vehicle Position · u-blox NEO-8M GNSS Receiver</h4>
-          <p className="text-xs text-slate-700 font-medium max-w-2xl">
-            The NEO-8M is the GPS / GLONASS module fitted in the vehicle. The position below is streamed live from the Raspberry Pi, and every crash is stored with the position at the moment of impact.
-          </p>
-          <p className="text-[11px] text-slate-600 mt-1 font-telemetry">{status}</p>
+          <h4 className="text-base font-black text-slate-900">Vehicle Position · NEO-8M GPS</h4>
+          <p className="text-xs text-slate-600 mt-0.5 font-telemetry">{status}</p>
         </div>
       </div>
 
@@ -369,13 +366,14 @@ function NearestHospitalPanel({ crash, origin, info }) {
   const ranked = info.hospitals || [];
   const nearest = ranked[0];
   const isDemoList = info.source === "demo";
+  const isOffline = info.source === "offline";
   return (
     <div className="space-y-3">
       <div>
         <h3 className="text-lg font-black text-slate-900 tracking-tight">Nearest Hospitals to the {crash ? "Crash" : "Vehicle"}</h3>
         <p className="text-sm text-slate-600">
           {origin
-            ? <>Ranked by straight-line distance from {crash ? `where ${crash.id} happened` : "the vehicle"} ({origin.lat.toFixed(5)}, {origin.lon.toFixed(5)}){isDemoList ? ". Demo mode: this is the pinned demo hospital list." : ", using the vehicle’s GPS position at the time of the crash."}</>
+            ? <>Ranked by straight-line distance from {crash ? `where ${crash.id} happened` : "the vehicle"} ({origin.lat.toFixed(5)}, {origin.lon.toFixed(5)}){isDemoList ? ". Demo mode: this is the pinned demo hospital list." : isOffline ? ". Live OpenStreetMap lookup is unavailable, so this is the pinned Patiala hospital list (offline fallback)." : ", using the vehicle’s GPS position at the time of the crash."}</>
             : "Appears as soon as a crash with a GPS position is recorded."}
         </p>
       </div>
@@ -833,6 +831,13 @@ export default function Dashboard() {
   const savedIncidents = dbIncidents || [];
   const incidents = piConnected ? savedIncidents : [...savedIncidents, RECORDED_INCIDENT];
   const alertsLog = dbAlerts || [];
+  // Dashcam tab: when nothing is chosen yet, open the newest incident that has an uploaded clip.
+  useEffect(() => {
+    if (selectedVideoClip !== "no_clip_recorded") return;
+    const first = incidents.find((i) => i.evidence_available);
+    if (first) setSelectedVideoClip(first.evidence_video);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incidents.length, savedIncidents]);
 
   // Map: the car dot is drawn only from a real GPS fix streamed by the Pi. Crashes with a GPS position can be
   // selected (newest by default); the hospitals nearest to the selected crash are looked up from OpenStreetMap.
@@ -859,10 +864,10 @@ export default function Dashboard() {
   // DEMO OFF : the dot is the live GPS fix from the Pi and moves with the car.
   const vehiclePos = demoMode ? { ...demoPoint, speed: null, isDemo: true } : realPos;
   const gpsStatusText = demoMode
-    ? `DEMO POSITION: car fixed at ${pinOverride ? "the pinned spot" : demoConfig.label} (${demoPoint.lat.toFixed(5)}, ${demoPoint.lon.toFixed(5)}). Switch Demo mode off to use the live GPS.`
-    : realPos ? "GPS fix acquired · live position from the Raspberry Pi"
-    : piConnected ? "Raspberry Pi connected, but the GPS has no satellite fix yet (go outdoors / open sky)"
-    : "Raspberry Pi not connected. Waiting for the live stream…";
+    ? `Demo mode · car fixed at ${pinOverride ? "the pinned spot" : demoConfig.label}`
+    : realPos ? "Live GPS fix from the Raspberry Pi"
+    : piConnected ? "Pi connected · waiting for a GPS satellite fix (go outdoors)"
+    : "Pi not connected · waiting for the live stream…";
   // Demo mode pins every crash to the fixed classroom spot, so the route always starts at the crash location
   // shown here (never at an old outdoor GPS test position stored in the database). Nothing is written to the DB.
   const mapIncidents = demoMode
@@ -900,7 +905,16 @@ export default function Dashboard() {
         return d;
       })
       .then((d) => { if (!stop) setHospitalInfo({ state: "ok", source: "osm", hospitals: d.hospitals || [], radius_km: d.radius_km }); })
-      .catch((e) => { if (!stop) setHospitalInfo({ state: "error", hospitals: [], radius_km: null, error: e.message }); });
+      .catch((e) => {
+        if (stop) return;
+        // Offline fallback: show the pinned list if the crash is near it (within 50 km), clearly labelled.
+        const o = { lat: originLat, lon: originLon };
+        const near = demoConfig.hospitals
+          .map((h) => ({ ...h, phone: h.phone || null, emergency: null, distance_km: Number(haversineKm(o, h).toFixed(2)) }))
+          .sort((a, b) => a.distance_km - b.distance_km);
+        if (near.length && near[0].distance_km <= 50) setHospitalInfo({ state: "ok", source: "offline", hospitals: near, radius_km: null, note: e.message });
+        else setHospitalInfo({ state: "error", hospitals: [], radius_km: null, error: e.message });
+      });
     return () => { stop = true; };
   }, [authUser?.id, originLat, originLon, demoMode]);
 
@@ -2026,19 +2040,40 @@ export default function Dashboard() {
               {/* Main HD Evidence Player Box */}
               <div className="relative w-full h-[360px] bg-slate-600 rounded-3xl overflow-hidden border-2 border-slate-300 shadow-md flex items-center justify-center">
                 <div className="relative w-full h-full flex items-center justify-center bg-gradient-to-b from-slate-500 via-slate-600 to-slate-700">
-                  <div className="text-center space-y-2">
-                    <div className="w-16 h-16 rounded-full bg-white/15 border-2 border-sky-200 text-sky-100 flex items-center justify-center mx-auto shadow-lg">
-                      <Play className="w-7 h-7 ml-1" />
-                    </div>
-                    <p className="text-xs font-bold text-white font-telemetry">
-                      ACTIVE INCIDENT CLIP: <span className="text-sky-200">{selectedVideoClip}</span>
-                    </p>
-                    <p className="text-[11px] text-slate-200 font-telemetry">
-                      {selectedVideoClip === "no_clip_recorded"
-                        ? "No video clip was recorded for this incident. Clips are saved on the Raspberry Pi in evidence/."
-                        : "Clip file stored on the Raspberry Pi (evidence/). It is not copied to the dashboard yet."}
-                    </p>
-                  </div>
+                  {(() => {
+                    const sel = incidents.find((i) => i.evidence_video === selectedVideoClip);
+                    if (sel?.evidence_available && sel.evidence_playable) {
+                      return (
+                        <video
+                          key={sel.evidence_url}
+                          src={sel.evidence_url}
+                          controls
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          className="absolute inset-0 w-full h-full object-contain bg-black"
+                        />
+                      );
+                    }
+                    return (
+                      <div className="text-center space-y-2 px-6">
+                        <div className="w-16 h-16 rounded-full bg-white/15 border-2 border-sky-200 text-sky-100 flex items-center justify-center mx-auto shadow-lg">
+                          <Play className="w-7 h-7 ml-1" />
+                        </div>
+                        <p className="text-xs font-bold text-white font-telemetry">
+                          ACTIVE INCIDENT CLIP: <span className="text-sky-200">{selectedVideoClip}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-200 font-telemetry">
+                          {selectedVideoClip === "no_clip_recorded"
+                            ? "No video clip was recorded for this incident."
+                            : sel?.evidence_available
+                            ? "This clip is in .avi format, which browsers cannot play. Convert it to H.264 .mp4 on the Pi (install ffmpeg)."
+                            : "Clip is saved on the Raspberry Pi (evidence/). Waiting for it to be uploaded to the dashboard…"}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   <div className="absolute top-4 left-4 p-3 rounded-2xl bg-slate-900/85 border border-slate-700 text-[11px] font-telemetry text-slate-200 space-y-1 backdrop-blur-md shadow-md">
                     <div className="text-sky-400 font-bold flex items-center gap-1.5">
@@ -2082,7 +2117,7 @@ export default function Dashboard() {
                             {inc.evidence_video}
                           </span>
                           <span className="text-[10px] text-sky-800 font-extrabold bg-sky-100 px-2 py-0.5 rounded-full">
-                            15.0s
+                            {inc.evidence_available ? "UPLOADED" : inc.evidence_video === "no_clip_recorded" ? "NO CLIP" : "ON PI ONLY"}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-500">{inc.timestamp} • {inc.severity}</p>
@@ -2105,7 +2140,7 @@ export default function Dashboard() {
               <PageHeading
                 eyebrow="GPS & GIS Map"
                 title="Where the Vehicle Is, and Where Crashes Happen"
-                tagline="The live position of the vehicle, every recorded crash, and the hospitals nearest to the selected crash."
+                tagline="Live vehicle position, recorded crashes and the nearest hospitals."
               />
               {/* Satellite Graphic Banner */}
               <GpsSatelliteGraphic vehicle={vehiclePos} status={gpsStatusText} />
@@ -2113,27 +2148,22 @@ export default function Dashboard() {
               {/* Demo mode + crash picker */}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900">
                 <div className="flex items-center rounded-xl overflow-hidden border border-amber-400 font-black">
-                  <button type="button" onClick={() => setDemoMode(true)} className={`px-3 py-1.5 ${demoMode ? "bg-amber-500 text-white" : "bg-white text-amber-900"}`}>Classroom demo (fixed at CSED)</button>
-                  <button type="button" onClick={() => setDemoMode(false)} className={`px-3 py-1.5 ${!demoMode ? "bg-emerald-600 text-white" : "bg-white text-emerald-900"}`}>Live GPS (open sky)</button>
+                  <button type="button" title="Car and crash are fixed at the classroom spot; hospitals come from a pinned list (works offline)" onClick={() => setDemoMode(true)} className={`px-3 py-1.5 ${demoMode ? "bg-amber-500 text-white" : "bg-white text-amber-900"}`}>Demo (fixed at CSED)</button>
+                  <button type="button" title="Blue dot follows the live GPS position from the Pi; hospitals come from OpenStreetMap" onClick={() => setDemoMode(false)} className={`px-3 py-1.5 ${!demoMode ? "bg-emerald-600 text-white" : "bg-white text-emerald-900"}`}>Live GPS</button>
                 </div>
-                <span className="font-medium">
-                  {demoMode
-                    ? `Car and crash are fixed at ${pinOverride ? "the pinned spot" : demoConfig.label}; hospitals are the pinned list (works offline).`
-                    : "The blue dot is the live GPS position from the Pi and moves with the car; hospitals come from OpenStreetMap."}
-                </span>
                 {demoMode && (
                   <>
                     <button type="button" onClick={() => setPickMode((v) => !v)} className={`px-3 py-1.5 rounded-xl border font-black ${pickMode ? "bg-amber-600 text-white border-amber-700" : "bg-white border-amber-400"}`}>
-                      {pickMode ? "Click the exact spot on the map…" : "Pin car here (click map)"}
+                      {pickMode ? "Click a spot on the map…" : "Pin car on map"}
                     </button>
                     {pinOverride && (
-                      <button type="button" onClick={() => { try { localStorage.removeItem("intellicrash_demo_pin"); } catch {} setPinOverride(null); }} className="px-3 py-1.5 rounded-xl border border-amber-400 bg-white font-bold">Reset to config</button>
+                      <button type="button" onClick={() => { try { localStorage.removeItem("intellicrash_demo_pin"); } catch {} setPinOverride(null); }} className="px-3 py-1.5 rounded-xl border border-amber-400 bg-white font-bold">Reset</button>
                     )}
                   </>
                 )}
                 {crashesWithGps.length > 0 && (
                   <label className="flex items-center gap-2 font-bold ml-auto">
-                    Selected crash
+                    Crash
                     <select
                       value={focusCrash?.id || ""}
                       onChange={(e) => setMapFocusId(e.target.value)}
@@ -2145,15 +2175,6 @@ export default function Dashboard() {
                     </select>
                   </label>
                 )}
-              </div>
-
-              {/* How to read the map */}
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2.5 rounded-2xl bg-white/80 border border-slate-200 text-xs text-slate-700">
-                <span className="font-black uppercase tracking-wider text-[10px] text-slate-500">How to read the map</span>
-                <span><i className="inline-block w-3 h-3 rounded-full bg-sky-400 border-2 border-sky-700 mr-1.5 align-middle" />Blue dot: the vehicle</span>
-                <span><i className="inline-block w-3 h-3 rounded-full bg-red-600 mr-1.5 align-middle" />Red dot: a crash (bigger = more severe)</span>
-                <span><i className="inline-flex w-4 h-4 rounded-[4px] bg-white border-2 border-red-600 mr-1.5 align-middle items-center justify-center text-[10px] font-black leading-none text-red-600">+</i>Hospital nearest to the selected crash</span>
-                <span>Click a red dot to show the hospitals near that crash · use + / − to zoom</span>
               </div>
 
               {/* Map Container */}
@@ -2178,8 +2199,13 @@ export default function Dashboard() {
                   <button type="button" onClick={() => { setFollowCar(false); setFitTick((t) => t + 1); }} className="px-3 py-1.5 rounded-xl bg-white/95 border border-slate-300 text-xs font-black shadow">Show car + hospitals</button>
                   <button type="button" onClick={() => setFollowCar(true)} className={`px-3 py-1.5 rounded-xl border text-xs font-black shadow ${followCar ? "bg-sky-600 text-white border-sky-700" : "bg-white/95 border-slate-300"}`}>Follow car (street zoom)</button>
                 </div>
+                <div className="absolute left-3 bottom-3 z-[500] flex items-center gap-4 px-3 py-1.5 rounded-xl bg-white/95 border border-slate-200 text-[11px] font-bold text-slate-700 shadow">
+                  <span className="flex items-center gap-1.5"><i className="inline-block w-3 h-3 rounded-full bg-sky-400 border-2 border-sky-700" />Vehicle</span>
+                  <span className="flex items-center gap-1.5"><i className="inline-block w-3 h-3 rounded-full bg-red-600" />Crash (bigger = worse)</span>
+                  <span className="flex items-center gap-1.5"><i className="inline-flex w-4 h-4 rounded-[4px] bg-white border-2 border-red-600 items-center justify-center text-[10px] font-black leading-none text-red-600">+</i>Nearest hospital</span>
+                </div>
                 {!crashesWithGps.length && !demoMode && (
-                  <div className="absolute left-3 bottom-3 z-[500] px-3 py-2 rounded-xl bg-white/95 border border-slate-200 text-xs text-slate-700 shadow max-w-xs">
+                  <div className="absolute left-3 bottom-14 z-[500] px-3 py-2 rounded-xl bg-white/95 border border-slate-200 text-xs text-slate-700 shadow max-w-xs">
                     No crash with a GPS position yet. A red dot and the nearest hospitals appear here as soon as one is recorded.
                   </div>
                 )}
