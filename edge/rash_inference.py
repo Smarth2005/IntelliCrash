@@ -101,7 +101,27 @@ class PreCrashRashDetector:
             if self.enable_xai_reports:
                 self._dispatch_background_xai_report(features, prob_rash)
 
+            # Persist event to dedicated rash driving log
+            self._log_rash_event(label_name, prob_rash, key_factors)
+
         return is_rash, label_name, prob_rash, key_factors
+
+    def _log_rash_event(self, label_name: str, prob_rash: float, key_factors: list):
+        """Appends detected rash maneuver to Raspberry/logs/rash_events.csv."""
+        try:
+            log_dir = HARDWARE_DIR / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = log_dir / "rash_events.csv"
+            file_exists = log_file.exists()
+            factor_str = "; ".join([f"{k}={v:.2f}" for k, v in key_factors])
+            with open(log_file, "a", encoding="utf-8") as f:
+                if not file_exists:
+                    f.write("timestamp,maneuver_label,probability,key_triggers\n")
+                from datetime import datetime
+                ts = datetime.now().isoformat(timespec="seconds")
+                f.write(f'{ts},"{label_name}",{prob_rash:.4f},"{factor_str}"\n')
+        except Exception:
+            pass
 
     def _dispatch_background_xai_report(self, features: np.ndarray, prob_rash: float):
         """Asynchronously saves SHAP forensic snapshot without stalling the loop."""

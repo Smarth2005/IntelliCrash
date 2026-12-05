@@ -1,7 +1,7 @@
 """
 IntelliCrash — Dashboard Bridge (runs on the Pi / laptop next to the edge node)
 ==============================================================================
-Three jobs:
+Four jobs:
   1. LIVE STREAM  : WebSocket server (default ws://0.0.0.0:8765). Every connected dashboard
                     receives JSON ~20x/s:  {ax, ay, az, gz, speed, p_bilstm, csi, p_final, status}
   2. EDGE STORAGE: SQLite file  Raspberry/intellicrash.db  (edge copy of the shared schema)
@@ -10,6 +10,8 @@ Three jobs:
   3. SYNC         : a background thread POSTs unsynced rows to  <dashboard-url>/api/ingest
                     (store-and-forward: if the network is down rows stay is_synced=0 and are
                     re-sent automatically when the dashboard is reachable again).
+  4. EVIDENCE     : a background thread uploads each crash's video clip (evidence/) to <dashboard-url>/api/evidence.
+                    Clips are converted to browser-playable H.264 .mp4 first (needs ffmpeg: sudo apt install ffmpeg).
   + LIVE CSV LOG  : Raspberry/live_readings.csv  - every raw sample of a LIVE session is appended
                     (REPLAY sessions are not logged). Columns ax,ay,az,gz are compatible with
                     `--replay live_readings.csv`.
@@ -22,10 +24,14 @@ import csv
 import json
 import os
 import shutil
+import math
 import sqlite3
+import struct
+import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime
@@ -60,7 +66,41 @@ CREATE TABLE IF NOT EXISTS alerts (
   channel TEXT, status TEXT, dispatched_at TEXT, error_msg TEXT,
   is_synced INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS evidence_uploads (
+  crash_id INTEGER PRIMARY KEY, name TEXT, uploaded_at TEXT
+);
 """
+
+def _f(v):
+    """numpy scalar / None -> plain Python float (or None). numpy.float32 is NOT adapted by sqlite3: it would be
+    stored as a 4-byte BLOB and later break json.dumps ('bytes is not JSON serializable')."""
+    if v is None:
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _clean_val(v):
+    """Value read back from the edge DB -> JSON-safe. Repairs rows already stored as float BLOBs."""
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        b = bytes(v)
+        if len(b) == 4:
+            v = struct.unpack("<f", b)[0]
+        elif len(b) == 8:
+            v = struct.unpack("<d", b)[0]
+        else:
+            return None
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    return v
+
+
+def _clean_rows(rows):
+    return [tuple(_clean_val(x) for x in r) for r in rows]
+
 
 CSV_HEADER = ["timestamp", "session_id", "ax", "ay", "az", "gz", "speed",
               "p_bilstm", "csi", "p_final", "status"]
@@ -121,6 +161,9 @@ class DashboardBridge:
         self.sync_ok = None
         self._session_dirty = True
         self._stop = threading.Event()
+        self._ev_tries = {}      # crash_id -> failed conversion/upload attempts (gives up after 8)
+        self._ev_size = {}       # crash_id -> last seen file size (upload only once the file stopped growing)
+        self._ev_warned = set()
 
         self._scores = {"p_bilstm": None, "csi": None, "p_final": None}
         self._status = "NORMAL"
@@ -135,6 +178,8 @@ class DashboardBridge:
         if self.dashboard_url:
             print(f"[BRIDGE] DB sync -> {self.dashboard_url}/api/ingest every {sync_interval:g}s (unsynced rows are retried)")
             threading.Thread(target=self._sync_loop, daemon=True).start()
+            threading.Thread(target=self._evidence_loop, daemon=True).start()
+            print(f"[BRIDGE] Evidence clips -> {self.dashboard_url}/api/evidence (ffmpeg: {'found' if shutil.which('ffmpeg') else 'NOT FOUND - .avi clips will not play in the browser'})")
         else:
             print("[BRIDGE] No --dashboard-url set -> rows stay in the edge DB (is_synced=0) until you set one.")
 
@@ -188,17 +233,17 @@ class DashboardBridge:
             if self._n % 100 == 0:
                 self._csv_file.flush()
         if self._n % self._every == 0 and self._loop and self._clients:
-            msg = json.dumps({"ax": round(ax, 3), "ay": round(ay, 3), "az": round(az, 3), "gz": round(gz, 4),
-                              "speed": speed, "lat": gps[0] if gps else None, "lon": gps[1] if gps else None,
+            msg = json.dumps({"ax": round(float(ax), 3), "ay": round(float(ay), 3), "az": round(float(az), 3), "gz": round(float(gz), 4),
+                              "speed": _f(speed), "lat": _f(gps[0]) if gps else None, "lon": _f(gps[1]) if gps else None,
                               "health": self._health(), **self._scores, "status": self._status})
             self._loop.call_soon_threadsafe(self._broadcast, msg)
         if self._n % 100 == 0:  # 1 Hz summary into SQLite
             with self._lock:
                 self._db.execute(
                     "INSERT INTO telemetry_log(session_id, ts, ax, ay, az, gz, speed, latitude, longitude, p_bilstm, csi, p_final, driving_class) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (self.session_id, datetime.now().isoformat(timespec="seconds"), ax, ay, az, gz, speed,
-                     gps[0] if gps else None, gps[1] if gps else None,   # NULL when the GPS has no fix
-                     self._scores["p_bilstm"], self._scores["csi"], self._scores["p_final"], self._status),
+                    (self.session_id, datetime.now().isoformat(timespec="seconds"), _f(ax), _f(ay), _f(az), _f(gz), _f(speed),
+                     _f(gps[0]) if gps else None, _f(gps[1]) if gps else None,   # NULL when the GPS has no fix
+                     _f(self._scores["p_bilstm"]), _f(self._scores["csi"]), _f(self._scores["p_final"]), self._status),
                 )
                 self._db.commit()
 
@@ -240,8 +285,8 @@ class DashboardBridge:
             cur = self._db.execute(
                 "INSERT INTO crash_events(session_id, vehicle_id, ts, latitude, longitude, peak_accel, ml_prob, csi_score, fused_score, severity, video_clip_path, location_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (self.session_id, self.vehicle_id, datetime.now().isoformat(timespec="seconds"),
-                 gps[0] if gps else None, gps[1] if gps else None,
-                 peak_accel, p_lstm, csi, p_final, severity, str(video_path) if video_path else None,
+                 _f(gps[0]) if gps else None, _f(gps[1]) if gps else None,
+                 _f(peak_accel), _f(p_lstm), _f(csi), _f(p_final), str(severity), str(video_path) if video_path else None,
                  location_source or ("GPS" if gps else "NONE")),
             )
             self._db.commit()
@@ -285,6 +330,7 @@ class DashboardBridge:
                                "c.session_id, c.is_synced FROM alerts a JOIN crash_events c ON c.id=a.crash_event_id "
                                "WHERE a.is_synced=0 ORDER BY a.id LIMIT 100").fetchall()
                   if r[7] == 1 or r[1] in batch_ids]
+            tel, cr, al = _clean_rows(tel), _clean_rows(cr), _clean_rows(al)   # repair float BLOBs / NaN before JSON
             dirty = self._session_dirty
             sids = {r[1] for r in tel} | {r[1] for r in cr} | {r[6] for r in al}
             if dirty:
@@ -333,6 +379,112 @@ class DashboardBridge:
         self._report(True, f"(sent {len(tel)} telemetry, {len(cr)} crash, {len(al)} alert rows)")
         return True
 
+    # ── Evidence clips -> dashboard ──────────────────────────────────────
+    def _evidence_loop(self):
+        while not self._stop.wait(3.0):
+            try:
+                self.upload_evidence_now()
+            except Exception as e:  # never let this kill the edge node
+                print(f"[BRIDGE] evidence loop error: {e}", flush=True)
+
+    def _resolve_clip(self, raw):
+        """video_clip_path as stored may be relative or from another OS; find the real file."""
+        raw = str(raw).replace("\\", "/")
+        p = Path(raw)
+        here = self.db_path.parent
+        cands = [p] if p.is_absolute() else [Path.cwd() / p, here / p]
+        cands += [here / "evidence" / p.name, Path.cwd() / "evidence" / p.name]
+        for c in cands:
+            try:
+                if c.is_file():
+                    return c
+            except OSError:
+                pass
+        return None
+
+    def _web_ready(self, src):
+        """Return a file the browser can play: the clip itself if it is already H.264 mp4, else a converted copy."""
+        ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        if src.suffix.lower() == ".mp4" and ffprobe:
+            r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                "stream=codec_name,pix_fmt", "-of", "csv=p=0", str(src)],
+                               capture_output=True, text=True, timeout=30)
+            if r.stdout.strip().startswith("h264") and "yuv420p" in r.stdout:
+                return src
+        if not ffmpeg:
+            if "ffmpeg" not in self._ev_warned:
+                self._ev_warned.add("ffmpeg")
+                print("[BRIDGE] ffmpeg not installed -> uploading the clip as-is (may not play in the browser). Run: sudo apt install ffmpeg", flush=True)
+            return src
+        dst = src.with_name(src.stem + "_web.mp4")
+        if dst.exists() and dst.stat().st_size > 0 and dst.stat().st_mtime >= src.stat().st_mtime:
+            return dst
+        r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(src), "-an", "-c:v", "libx264",
+                            "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", str(dst)],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
+            raise RuntimeError(f"ffmpeg failed: {(r.stderr or '').strip()[-200:]}")
+        return dst
+
+    def upload_evidence_now(self):
+        """Upload clips of crashes that have a video_clip_path and were not uploaded yet. True if one was sent."""
+        if not self.dashboard_url:
+            return False
+        with self._lock:
+            if self._db is None:
+                return False
+            rows = self._db.execute(
+                "SELECT id, video_clip_path FROM crash_events WHERE video_clip_path IS NOT NULL AND video_clip_path<>'' "
+                "AND id NOT IN (SELECT crash_id FROM evidence_uploads) ORDER BY id LIMIT 5").fetchall()
+        sent = False
+        for cid, raw in rows:
+            if self._ev_tries.get(cid, 0) >= 8:
+                continue
+            src = self._resolve_clip(raw)
+            if src is None:
+                continue  # clip not written yet
+            try:
+                size = src.stat().st_size
+            except OSError:
+                continue
+            prev, self._ev_size[cid] = self._ev_size.get(cid), size
+            if size == 0 or prev != size:
+                continue  # still being recorded; check again in 3 s
+            try:
+                f = self._web_ready(src)
+                name = src.stem + f.suffix.lower()
+                if not all(ch.isalnum() or ch in "._-" for ch in name):
+                    self._ev_tries[cid] = 99
+                    print(f"[BRIDGE] clip name '{name}' has spaces/special characters - rename it to letters, digits, . _ - only", flush=True)
+                    continue
+                req = urllib.request.Request(
+                    f"{self.dashboard_url}/api/evidence?name={urllib.parse.quote(name)}", data=f.read_bytes(), method="POST",
+                    headers={"Content-Type": "application/octet-stream", "x-ingest-key": self.ingest_key})
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    ok = json.load(resp).get("ok")
+                if not ok:
+                    raise RuntimeError("dashboard did not accept the clip")
+            except urllib.error.HTTPError as e:
+                self._ev_tries[cid] = self._ev_tries.get(cid, 0) + 1
+                print(f"[BRIDGE] evidence upload HTTP {e.code}{' - wrong ingest key' if e.code == 401 else ''} ({name})", flush=True)
+                continue
+            except (urllib.error.URLError, OSError) as e:  # dashboard offline: just retry later
+                print(f"[BRIDGE] evidence upload waiting for dashboard ({type(e).__name__})", flush=True)
+                return sent
+            except Exception as e:
+                self._ev_tries[cid] = self._ev_tries.get(cid, 0) + 1
+                print(f"[BRIDGE] evidence clip {cid}: {e} (attempt {self._ev_tries[cid]}/8)", flush=True)
+                continue
+            with self._lock:
+                if self._db is not None:
+                    self._db.execute("INSERT OR REPLACE INTO evidence_uploads(crash_id, name, uploaded_at) VALUES (?,?,?)",
+                                     (cid, name, datetime.now().isoformat(timespec="seconds")))
+                    self._db.commit()
+            print(f"[BRIDGE] evidence uploaded: {name} ({f.stat().st_size / 1e6:.1f} MB)", flush=True)
+            sent = True
+        return sent
+
     def close(self):
         self._stop.set()
         with self._lock:
@@ -342,6 +494,7 @@ class DashboardBridge:
             self._session_dirty = True
         try:
             self.sync_now()  # last best-effort flush
+            self.upload_evidence_now()
         except Exception:
             pass
         with self._lock:
