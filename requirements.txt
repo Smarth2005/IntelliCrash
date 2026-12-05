@@ -1,40 +1,45 @@
 # ==============================================================================
-# IntelliCrash — Production Python Dependencies
+# IntelliCrash — Edge Runtime Dependencies (Raspberry Pi 4, 64-bit Raspberry Pi OS)
+# ==============================================================================
+# Install inside a virtual environment:
+#     python3 -m venv ~/intelli-crash-venv
+#     source ~/intelli-crash-venv/bin/activate
+#     pip install -r requirements.txt
+#
+# System packages (installed with apt, NOT with pip):
+#     sudo apt-get install -y ffmpeg i2c-tools
+#         ffmpeg + ffprobe: checks and converts crash clips to H.264/yuv420p before upload
+#     sudo apt-get install -y python3-picamera2          (optional, camera capture)
+#         if you use it, create the venv with:  python3 -m venv --system-site-packages ...
+#
+# The model-training suite (PyTorch, SHAP, ...) is NOT needed on the Pi; it lives in
+# requirements-training.txt and is installed on the workstation only.
 # ==============================================================================
 
-# ── Part 1: Real-Time Edge Runtime (Raspberry Pi 4 / Embedded Node) ───────────
-# Core Mathematics & Signal Processing
+# ── Core Mathematics & Signal Processing ──────────────────────────────────────
 numpy>=1.24.0
 scipy>=1.10.0              # 5th-order Butterworth low-pass filter & FFT analysis
 
-# Edge Model Inference Execution
-onnxruntime>=1.16.0        # Optimized ARM64 execution provider for Bi-LSTM ONNX model
-joblib>=1.3.0              # Fast loading of LightGBM binary pre-crash model & encoders
+# ── Edge Model Inference ──────────────────────────────────────────────────────
+onnxruntime>=1.16.0        # Optimized ARM64 execution provider for the Bi-LSTM ONNX model
+joblib>=1.3.0              # Loads the Phase-1 LightGBM model (.pkl) and the label encoder (.pkl)
+lightgbm>=4.0.0            # Needed at run time to unpickle the Phase-1 rash-driving classifier
+scikit-learn>=1.3.0        # Needed at run time to unpickle the label encoder / scaler objects
 
-# Physical Hardware Peripherals (I2C, UART, GPIO)
-smbus2>=0.4.3              # I2C bus communication for SmartElex ISM330DHCX 6-DoF IMU
-pyserial>=3.5              # UART serial communication for u-blox NEO-8M GNSS module
+# ── Physical Hardware Peripherals (I2C, UART) ─────────────────────────────────
+smbus2>=0.4.3              # I2C bus communication for the SmartElex ISM330DHCX 6-DoF IMU
+pyserial>=3.5              # UART serial communication for the u-blox NEO-8M GNSS module
 
-# Real-Time Telematics & Dashboard Communication
-websockets>=12.0           # 20 Hz WebSocket live telemetry server (port :8765)
-requests>=2.31.0           # HTTP REST store-and-forward sync (POST /api/ingest) & Telegram Bot API
+# ── Dashboard Communication & Evidence Upload ─────────────────────────────────
+websockets>=12.0           # ~20 Hz WebSocket live telemetry server (port :8765)
+requests>=2.31.0           # REST client (Telegram Bot API, dispatch / status polling)
+# Note: dashboard_bridge.py itself uses only the Python standard library (urllib, sqlite3, subprocess)
+#       for POST /api/ingest and POST /api/evidence; the ffmpeg / ffprobe binaries come from apt.
 
-# Autonomous Multi-Channel Alerting & Secrets
-twilio>=8.0.0              # Emergency SMS notifications & automated voice synthesizer calls
-python-dotenv>=1.0.0       # Secure environment variables loading (.env)
+# ── Multi-Channel Alerting & Secrets ──────────────────────────────────────────
+twilio>=8.0.0              # Optional: emergency SMS and automated voice calls
+python-dotenv>=1.0.0       # Secure environment variable loading (.env)
+# SMTP e-mail (STARTTLS) uses the standard library (smtplib), no extra package.
 
-# ── Part 2: Hardware ML Training & Prototyping Suite ──────────────────────────
-# Deep Learning & Gradient Boosting
-torch>=2.1.0               # PyTorch for Bi-LSTM sequence model training
-lightgbm>=4.0.0            # LightGBM for binary pre-crash driving behavior classifier
-scikit-learn>=1.3.0        # Metrics, train/test split, scaler, confusion matrices
-onnx>=1.15.0               # PyTorch to ONNX model export & graph validation
-
-# Data Engineering & Manipulation
-pandas>=2.1.0              # Sensor session CSV parsing & dataset formatting
-tqdm>=4.66.0               # Progress visualization during batch feature extraction
-
-# Explainable AI (XAI) & Visualizations
-shap>=0.43.0               # TreeSHAP forensic feature attribution & waterfall plots
-matplotlib>=3.8.0          # ROC curves, confusion matrices, and sensor waveform plots
-seaborn>=0.13.0            # Correlation heatmaps and feature distributions
+# ── Optional: only if picam_recorder.py imports cv2 (OpenCV MP4 writer fallback) ─
+# opencv-python-headless>=4.8.0

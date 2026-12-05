@@ -1,0 +1,21 @@
+# ==============================================================================
+# IntelliCrash — Hardware ML Training & Prototyping Suite (workstation, NOT the Pi)
+# ==============================================================================
+# Install:   pip install -r requirements-training.txt
+# This also installs the shared libraries from requirements.txt (numpy, scipy,
+# lightgbm, scikit-learn, onnxruntime, joblib, ...).
+# ==============================================================================
+-r requirements.txt
+
+# Deep Learning 
+torch>=2.1.0               # PyTorch for Bi-LSTM sequence model training
+onnx>=1.15.0               # PyTorch to ONNX model export & graph validation
+
+# Data Engineering & Manipulation
+pandas>=2.1.0              # Sensor session CSV parsing & dataset formatting
+tqdm>=4.66.0               # Progress visualization during batch feature extraction
+
+# Explainable AI (XAI) & Visualizations
+shap>=0.43.0               # TreeSHAP forensic feature attribution & waterfall plots
+matplotlib>=3.8.0          # ROC curves, confusion matrices, and sensor waveform plots
+seaborn>=0.13.0            # Correlation heatmaps and feature distributions
