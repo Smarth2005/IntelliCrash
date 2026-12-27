@@ -42,7 +42,7 @@ Most crash fatalities happen not at impact, but during lost minutes inside the *
 1. **IN-VEHICLE CAPTURE:** <br>
 A roof-mounted NEO-8M GNSS antenna (1), windshield Pi Camera Module 3 (2), and under-dashboard Raspberry Pi 4 and ISM330DHCX 6-DoF IMU (3) box stream 100 Hz telemetry into a 26-feature DSP pipeline (`5th-order Butterworth, fc = 1.3 Hz`).
 
-2. DUAL-PHASE EDGE AI: <br>
+2. **DUAL-PHASE EDGE AI:** <br>
 LightGBM flags rash maneuvers via `GPIO 18` buzzer (A), while Bi-LSTM + deterministic CSI score impact severity behind the `16.0 m/s²` safeing barrier inside a 12.49 ms edge loop (B).
 
 3. **RESILIENT SYNC & TRIAGE:** <br>
