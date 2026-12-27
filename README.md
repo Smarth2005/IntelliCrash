@@ -8,7 +8,7 @@
 
 <div align ="justify">
   
-*Most crash fatalities happen not at impact, but during lost minutes inside the **Golden Hour**. IntelliCrash turns a standalone **Raspberry Pi 4** and industrial **6-DoF IMU** into a complete accident-lifecycle system, warning drivers before collisions, filtering out rough-road shocks via physics-gated deep learning, preserving 30-second H.264 dashcam evidence, and escalating verified trauma dossiers to the nearest hospital in seconds.*
+Most crash fatalities happen not at impact, but during lost minutes inside the **Golden Hour**. IntelliCrash turns a standalone **Raspberry Pi 4** and industrial **6-DoF IMU** into a complete accident-lifecycle system, warning drivers before collisions, filtering out rough-road shocks via physics-gated deep learning, preserving 30-second H.264 dashcam evidence, and escalating verified trauma dossiers to the nearest hospital in seconds.
 
 </div>
 
