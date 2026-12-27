@@ -359,9 +359,9 @@ Research papers referred to during the literature review are listed under **[Wor
 This project was developed as a Capstone Project under **CPG No. 2026-257** at the Department of Computer Science and Engineering, Thapar Institute of Engineering and Technology (TIET), Patiala, during the academic year 2026–27, under the mentorship of **Dr. Vibha Jain**.
 
 <p align="center">
-  <img src="docs/assets/cpg.png" width="15%" alt="Thapar Institute of Engineering and Technology CPG"/>
+  <img src="docs/assets/cpg.png" width="22%" alt="Thapar Institute of Engineering and Technology CPG"/>
   <br/>
-  <strong><em>Seeking Excellence Together</em></strong>
+  <strong>Seeking Excellence Together</strong>
 </p>
 
 <br>
